@@ -1,0 +1,178 @@
+using MelonLoader;
+using UnityEngine;
+using System;
+using System.IO;
+
+[assembly: MelonInfo(typeof(CapuchinTemplate.Plugin), CapuchinTemplate.ModInfo.Name,
+    CapuchinTemplate.ModInfo.Version, CapuchinTemplate.ModInfo.Author)]
+[assembly: MelonGame("Duttbust", "Capuchin")]
+
+namespace CapuchinTemplate
+{
+    public static class ModInfo
+    {
+        public const string UUID = "fart-sounds-when-walking";
+        public const string Name = "Fart Sound";
+        public const string Author = "Gonelek";
+        public const string Version = "0.0.1";
+    }
+
+    public class Plugin : MelonMod
+    {
+        private Transform playerTransform;
+        private AudioSource audioSource;
+        private AudioClip fartClip;
+
+        private Vector3 previousPosition;
+        private float nextFartTime;
+        private const float MovementThreshold = 0.8f;
+
+        public override void OnInitializeMelon()
+        {
+            string path = Path.Combine(MelonEnvironment.UserDataDirectory, "Fart.wav");
+
+            if (File.Exists(path))
+            {
+                fartClip = LoadPcm16Wav(path);
+                if (fartClip != null)
+                    MelonLogger.Msg("Loaded fart sound.");
+            }
+            else
+            {
+                MelonLogger.Warning("Put a 16-bit PCM WAV named Fart.wav in the UserData folder.");
+            }
+
+            var audioObject = new GameObject("FartSoundAudio");
+            UnityEngine.Object.DontDestroyOnLoad(audioObject);
+
+            audioSource = audioObject.AddComponent<AudioSource>();
+            audioSource.spatialBlend = 1f;
+            audioSource.minDistance = 1f;
+            audioSource.maxDistance = 15f;
+        }
+
+        public override void OnUpdate()
+        {
+            if (fartClip == null || audioSource == null)
+                return;
+
+            // Find the VR camera and use its player/rig ancestor if one has a suitable name.
+            if (playerTransform == null)
+            {
+                Camera cam = Camera.main;
+                if (cam == null)
+                    return;
+
+                Transform current = cam.transform;
+                playerTransform = cam.transform;
+
+                while (current != null)
+                {
+                    string name = current.name.ToLowerInvariant();
+                    if (name.Contains("player") || name.Contains("rig") || name.Contains("xr origin"))
+                        playerTransform = current;
+
+                    current = current.parent;
+                }
+
+                previousPosition = playerTransform.position;
+                return;
+            }
+
+            Vector3 position = playerTransform.position;
+            float deltaTime = Time.deltaTime;
+
+            if (deltaTime > 0f)
+            {
+                float speed = Vector3.Distance(position, previousPosition) / deltaTime;
+
+                if (speed > MovementThreshold && Time.time >= nextFartTime)
+                {
+                    audioSource.transform.position = position;
+                    audioSource.PlayOneShot(fartClip);
+                    nextFartTime = Time.time + UnityEngine.Random.Range(1.5f, 4f);
+                }
+            }
+
+            previousPosition = position;
+        }
+
+        // Loads uncompressed 16-bit PCM WAV files.
+        private static AudioClip LoadPcm16Wav(string path)
+        {
+            try
+            {
+                byte[] bytes = File.ReadAllBytes(path);
+
+                if (bytes.Length < 44 ||
+                    System.Text.Encoding.ASCII.GetString(bytes, 0, 4) != "RIFF" ||
+                    System.Text.Encoding.ASCII.GetString(bytes, 8, 4) != "WAVE")
+                    return null;
+
+                int channels = 0;
+                int sampleRate = 0;
+                int bitsPerSample = 0;
+                int audioFormat = 0;
+                int dataStart = -1;
+                int dataSize = 0;
+
+                int offset = 12;
+                while (offset + 8 <= bytes.Length)
+                {
+                    string chunkName = System.Text.Encoding.ASCII.GetString(bytes, offset, 4);
+                    int chunkSize = BitConverter.ToInt32(bytes, offset + 4);
+                    int chunkData = offset + 8;
+
+                    if (chunkSize < 0 || chunkData + chunkSize > bytes.Length)
+                        break;
+
+                    if (chunkName == "fmt " && chunkSize >= 16)
+                    {
+                        audioFormat = BitConverter.ToInt16(bytes, chunkData);
+                        channels = BitConverter.ToInt16(bytes, chunkData + 2);
+                        sampleRate = BitConverter.ToInt32(bytes, chunkData + 4);
+                        bitsPerSample = BitConverter.ToInt16(bytes, chunkData + 14);
+                    }
+                    else if (chunkName == "data")
+                    {
+                        dataStart = chunkData;
+                        dataSize = chunkSize;
+                    }
+
+                    offset = chunkData + chunkSize + (chunkSize & 1);
+                }
+
+                if (audioFormat != 1 || bitsPerSample != 16 ||
+                    channels < 1 || sampleRate < 1 || dataStart < 0)
+                {
+                    MelonLogger.Warning("Fart.wav must be an uncompressed 16-bit PCM WAV.");
+                    return null;
+                }
+
+                int sampleCount = dataSize / 2;
+                float[] samples = new float[sampleCount];
+
+                for (int i = 0; i < sampleCount; i++)
+                {
+                    short sample = BitConverter.ToInt16(bytes, dataStart + i * 2);
+                    samples[i] = sample / 32768f;
+                }
+
+                AudioClip clip = AudioClip.Create(
+                    "FartSound",
+                    sampleCount / channels,
+                    channels,
+                    sampleRate,
+                    false);
+
+                clip.SetData(samples, 0);
+                return clip;
+            }
+            catch (Exception e)
+            {
+                MelonLogger.Error("Could not load Fart.wav: " + e.Message);
+                return null;
+            }
+        }
+    }
+}
